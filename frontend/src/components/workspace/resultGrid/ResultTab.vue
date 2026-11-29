@@ -4,12 +4,12 @@
             <q-icon name="filter_alt" size="15px" :class="appliedFilter ? 'text-primary' : 'text-gray-500'" />
             <div class="result-filter-input" :class="{ 'has-error': filterError }">
                 <span class="text-gray-500 select-none">WHERE</span>
-                <ResultFilterInput v-model="filterDraft" :columns="result.Columns" :error="filterError" :applied="appliedFilter" @apply="applyExpressions" @clear="clearFilter" />
+                <ResultFilterInput v-model="filterDraft" :columns="result.Columns" :driver="filterDriver" :error="filterError" :applied="appliedFilter" @apply="applyExpressions" @clear="clearFilter" />
                 <q-icon v-if="filterError" name="error_outline" size="14px" class="text-red-400"><q-tooltip>{{ filterError }}</q-tooltip></q-icon>
             </div>
             <div class="result-filter-input result-order-input" :class="{ 'has-error': orderError }">
                 <span class="text-gray-500 select-none whitespace-nowrap">ORDER BY</span>
-                <ResultFilterInput v-model="orderDraft" mode="order" :columns="result.Columns" :error="orderError" :applied="appliedOrder" @apply="applyExpressions" @clear="clearOrder" />
+                <ResultFilterInput v-model="orderDraft" mode="order" :columns="result.Columns" :driver="filterDriver" :error="orderError" :applied="appliedOrder" @apply="applyExpressions" @clear="clearOrder" />
                 <q-icon v-if="orderError" name="error_outline" size="14px" class="text-red-400"><q-tooltip>{{ orderError }}</q-tooltip></q-icon>
                 <q-btn v-if="orderDraft || appliedOrder" flat dense type="button" class="filter-action" :disable="loading || editState?.saving" title="Reset ORDER BY (Esc)" aria-label="Reset order by" @click="clearOrder"><q-icon name="close" size="14px" /></q-btn>
             </div>
@@ -900,6 +900,7 @@ const toggleSort = (columnName: string) => {
 };
 
 const serverExpressions = computed(() => props.result.CanSort ?? props.result.CanNavigate);
+const filterDriver = computed(() => editState.value?.info?.driver ?? useConnectionStore().activeConnection?.driver);
 const filterDraft = ref(props.resultWhere ?? "");
 const quickFilterActions = [
     { operator: '=' as const, label: 'Equals this value' }, { operator: '<>' as const, label: 'Exclude this value' },
@@ -909,7 +910,7 @@ const quickFilterActions = [
 function filterByCell(name: string, value: unknown, operator: Parameters<typeof quickFilter>[2]) {
     const column = displayedColumns.value[Number(name.slice(7))];
     if (!column) return;
-    const expression = quickFilter(column.Name, value, operator, serverExpressions.value ? useConnectionStore().activeConnection?.driver : undefined);
+    const expression = quickFilter(column.Name, value, operator, serverExpressions.value ? filterDriver.value : undefined);
     filterDraft.value = appliedFilter.value ? `(${appliedFilter.value}) AND (${expression})` : expression;
     applyExpressions();
 }

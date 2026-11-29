@@ -37,6 +37,14 @@ test('new rows distinguish default, empty string, and NULL while retaining other
     assert.equal(draft.operation, 'insert');
     assert.throws(() => stageInlineValue(name, ['id'], target, 'default', ''), /new rows/);
 });
+test('clearing a nullable date or datetime stages NULL, while text columns retain empty strings', () => {
+    for (const databaseType of ['DATE', 'DATETIME', 'TIMESTAMP WITH TIME ZONE']) {
+        const column = {name: 'occurred_at', databaseType, nullable: true};
+        assert.equal(stageInlineValue(column, ['id'], {...target, original: {occurred_at: '2025-01-01'}}, 'value', '').values.occurred_at, null);
+    }
+    assert.equal(stageInlineValue(name, ['id'], target, 'value', '').values.name, '');
+    assert.equal(stageInlineValue({name: 'occurred_at', databaseType: 'DATETIME', nullable: false}, ['id'], target, 'value', '').values.occurred_at, '');
+});
 test('locked columns, deleted rows and imprecise keys reject inline writes', () => {
     for (const column of [{...name, name: 'id'}, {...name, primaryKey: true}, {...name, generated: true}]) {
         assert.equal(inlineColumnEditable(column, ['id'], false), false);

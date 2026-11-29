@@ -13,9 +13,9 @@ const compiled = ts.transpileModule(readFileSync(new URL('../src/utils/resultFil
 const module = { exports: {} };
 new Function('module', 'exports', 'require', compiled)(module, module.exports, createRequire(import.meta.url));
 const columns = [{ Name: 'name' }, { Name: 'age' }];
-function complete(doc, mode) {
+function complete(doc, mode, driver) {
     const state = EditorState.create({ doc, extensions: [sql({ dialect: SQLite })] });
-    return module.exports.completeResultExpression(new CompletionContext(state, doc.length, false), columns, mode);
+    return module.exports.completeResultExpression(new CompletionContext(state, doc.length, false), columns, mode, driver);
 }
 test('columns complete after an inserted quoted column and subsequent conditions', () => {
     for (const doc of ['"name" = \'Alice\' AND ag', '"name" = \'Alice\' OR ag', '"name" = \'Alice\' AND "age" > 20 AND ag', '`name` = 1 AND ag']) {
@@ -39,4 +39,10 @@ test('quoted partial identifiers complete and strings and comments stay excluded
     }
     assert.equal(complete('"name" = \'ag'), null);
     assert.equal(complete('"name" = 1 -- ag'), null);
+});
+test('new identifiers use the connection dialect quote', () => {
+    const mysql = complete('', 'where', 'mysql');
+    assert.equal(mysql.options.find(option => option.label === 'name').apply, '`name`');
+    const postgres = complete('', 'where', 'pgx');
+    assert.equal(postgres.options.find(option => option.label === 'name').apply, '"name"');
 });

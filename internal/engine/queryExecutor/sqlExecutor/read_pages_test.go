@@ -177,6 +177,22 @@ func TestPageableSQL(t *testing.T) {
 	}
 }
 
+func TestResultFilterAllowsBackslashesInQuotedValues(t *testing.T) {
+	for _, test := range []struct {
+		dialect string
+		where   string
+	}{
+		{"mysql", `causer_type = 'App\\Models\\Customer'`},
+		{"pgx", `causer_type = 'App\Models\Customer'`},
+		{"sqlite", `causer_type = 'App\Models\Customer'`},
+		{"oracle", `causer_type = 'App\Models\Customer'`},
+	} {
+		if _, err := FilterReadSQL("SELECT causer_type FROM activity_log", test.where, test.dialect); err != nil {
+			t.Errorf("%s filter rejected: %v", test.dialect, err)
+		}
+	}
+}
+
 func TestReadFirstPageDoesNotCountOrHoldConnection(t *testing.T) {
 	p, db := testPager(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

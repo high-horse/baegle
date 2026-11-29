@@ -15,5 +15,7 @@ export function stageInlineValue(column: Column, keys: string[], target: PasteTa
         delete values[column.name];
         return { ...target.draft, values };
     }
-    return prepareGridPaste([column], keys, [target], [[mode === 'null' ? null : text]])[0]!;
+    const emptyNullableDateTime = mode === 'value' && text === '' && column.nullable
+        && /\b(date|time|timestamp|datetime)\b/i.test(column.databaseType);
+    return prepareGridPaste([column], keys, [target], [[mode === 'null' || emptyNullableDateTime ? null : text]])[0]!;
 }

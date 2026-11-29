@@ -16,6 +16,7 @@ import { sqlSelection } from "@/utils/sqlSelection";
 const props = defineProps<{
     modelValue: string;
     columns: { Name: string; Type?: string }[];
+    driver?: string;
     error: string;
     applied: string;
     mode?: "where" | "order";
@@ -35,7 +36,7 @@ const attributes = () => EditorView.contentAttributes.of({
 });
 
 function complete(context: CompletionContext) {
-    return completeResultExpression(context, props.columns, props.mode);
+    return completeResultExpression(context, props.columns, props.mode, props.driver);
 }
 
 onMounted(() => {

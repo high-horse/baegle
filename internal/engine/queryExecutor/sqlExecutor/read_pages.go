@@ -20,6 +20,10 @@ import (
 // reads, SELECT INTO, and data-modifying CTEs must keep execute-once semantics.
 // This is a conservative capability check, not SQL validation or a security boundary.
 func PageableSQL(query string) (string, bool) {
+	return pageableSQL(query, "")
+}
+
+func pageableSQL(query, dialect string) (string, bool) {
 	query = strings.TrimSpace(query)
 	var words []string
 	end := len(query)
@@ -66,7 +70,13 @@ func PageableSQL(query string) (string, bool) {
 			i++
 			closed := false
 			for i < len(query) {
-				if query[i] == '\\' {
+				if query[i] == '\\' && dialect == "mysql" {
+					// MySQL treats backslash as an escape in quoted strings. Skip
+					// the escaped byte so an escaped quote cannot end the literal.
+					if quote == '\'' && i+1 < len(query) {
+						i += 2
+						continue
+					}
 					return "", false
 				}
 				if query[i] == quote {
@@ -116,7 +126,7 @@ func CountRead(ctx context.Context, db *sql.DB, query string) (int64, error) {
 // SQL Server cannot embed a CTE or an unrestricted ORDER BY in a derived table.
 // Keep these queries on the execute-once streaming path instead of rewriting them.
 func PageableDialectSQL(query, dialect string) (string, bool) {
-	base, ok := PageableSQL(query)
+	base, ok := pageableSQL(query, dialect)
 	if ok && dialect == "sqlserver" {
 		upper := strings.ToUpper(base)
 		if strings.Contains(upper, "WITH") || strings.Contains(upper, "ORDER") || strings.Contains(upper, "OPTION") {
@@ -195,7 +205,7 @@ func (p *Pager) OpenRead(ctx context.Context, db *sql.DB, connection, dialect st
 	query := "SELECT * FROM " + wrapped
 	if strings.TrimSpace(input.Where) != "" {
 		query += " WHERE (\n" + input.Where + "\n)"
-		if validated, ok := PageableSQL(query); !ok || validated != query {
+		if validated, ok := pageableSQL(query, dialect); !ok || validated != query {
 			return nil, fmt.Errorf("invalid result WHERE expression")
 		}
 	}
@@ -282,7 +292,7 @@ func FilterReadSQL(query, where, dialect string) (string, error) {
 		alias = " dbv_filter"
 	}
 	filtered := "SELECT * FROM (\n" + base + "\n)" + alias + " WHERE (\n" + where + "\n)"
-	if validated, ok := PageableSQL(filtered); !ok || validated != filtered {
+	if validated, ok := pageableSQL(filtered, dialect); !ok || validated != filtered {
 		return "", fmt.Errorf("invalid result WHERE expression")
 	}
 	return filtered, nil
