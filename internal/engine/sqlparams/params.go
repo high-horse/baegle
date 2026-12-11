@@ -16,14 +16,28 @@ type Parameter struct {
 }
 
 func Parse(sql, dialect string, values map[string]Parameter) (string, []any, []string, error) {
+	p := &parser{dialect: dialect, values: values, fragments: map[string]bool{}}
+	query, err := p.expand(sql, false)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return query, p.args, p.names, nil
+}
+
+type parser struct {
+	dialect   string
+	values    map[string]Parameter
+	args      []any
+	names     []string
+	fragments map[string]bool
+}
+
+func (p *parser) expand(sql string, fragment bool) (string, error) {
 	var out strings.Builder
-	args := []any{}
-	names := []string{}
-	seen := map[string]bool{}
 	for i := 0; i < len(sql); {
 		c := sql[i]
-		lineComment := strings.HasPrefix(sql[i:], "--") && (dialect != "mysql" || i+2 == len(sql) || sql[i+2] <= ' ')
-		if lineComment || dialect == "mysql" && c == '#' {
+		lineComment := strings.HasPrefix(sql[i:], "--") && (p.dialect != "mysql" || i+2 == len(sql) || sql[i+2] <= ' ')
+		if lineComment || p.dialect == "mysql" && c == '#' {
 			for i < len(sql) && sql[i] != '\n' {
 				out.WriteByte(sql[i])
 				i++
@@ -50,7 +64,7 @@ func Parse(sql, dialect string, values map[string]Parameter) (string, []any, []s
 			}
 			continue
 		}
-		if (c == 'q' || c == 'Q') && dialect == "oracle" && i+2 < len(sql) && sql[i+1] == '\'' {
+		if (c == 'q' || c == 'Q') && p.dialect == "oracle" && i+2 < len(sql) && sql[i+1] == '\'' {
 			end := sql[i+2]
 			switch end {
 			case '[':
@@ -69,13 +83,13 @@ func Parse(sql, dialect string, values map[string]Parameter) (string, []any, []s
 				continue
 			}
 		}
-		if c == '\'' || c == '"' || c == '`' || c == '[' && (dialect == "sqlite" || dialect == "sqlserver") {
+		if c == '\'' || c == '"' || c == '`' || c == '[' && (p.dialect == "sqlite" || p.dialect == "sqlserver") {
 			end := c
 			if c == '[' {
 				end = ']'
 			}
 			out.WriteByte(c)
-			escaped := dialect == "mysql" || (dialect == "pgx" || dialect == "postgres") && c == '\'' && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !isPart(sql[i-2]))
+			escaped := p.dialect == "mysql" || (p.dialect == "pgx" || p.dialect == "postgres") && c == '\'' && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !isPart(sql[i-2]))
 			i++
 			for i < len(sql) {
 				if sql[i] == '\\' && escaped && i+1 < len(sql) {
@@ -94,7 +108,7 @@ func Parse(sql, dialect string, values map[string]Parameter) (string, []any, []s
 					}
 					break
 				}
-				if sql[i] == '\\' && dialect == "mysql" && i+1 < len(sql) {
+				if sql[i] == '\\' && p.dialect == "mysql" && i+1 < len(sql) {
 					i++
 					out.WriteByte(sql[i])
 				}
@@ -102,7 +116,7 @@ func Parse(sql, dialect string, values map[string]Parameter) (string, []any, []s
 			}
 			continue
 		}
-		if c == '$' && (dialect == "pgx" || dialect == "postgres") {
+		if c == '$' && (p.dialect == "pgx" || p.dialect == "postgres") {
 			j := i + 1
 			for j < len(sql) && ((sql[j] >= 'a' && sql[j] <= 'z') || (sql[j] >= 'A' && sql[j] <= 'Z') || (sql[j] >= '0' && sql[j] <= '9') || sql[j] == '_') {
 				j++
@@ -124,35 +138,56 @@ func Parse(sql, dialect string, values map[string]Parameter) (string, []any, []s
 				j++
 			}
 			name := sql[i+1 : j]
-			p, ok := values[name]
+			value, ok := p.values[name]
 			if !ok {
-				return "", nil, nil, fmt.Errorf("missing SQL parameter :%s", name)
+				return "", fmt.Errorf("missing SQL parameter :%s", name)
 			}
-			v, err := convert(p)
-			if err != nil {
-				return "", nil, nil, fmt.Errorf("parameter :%s: %w", name, err)
-			}
-			args = append(args, v)
-			names = append(names, name)
-			seen[name] = true
-			switch dialect {
-			case "pgx", "postgres":
-				fmt.Fprintf(&out, "$%d", len(args))
-			case "sqlserver":
-				fmt.Fprintf(&out, "@p%d", len(args))
-			case "oracle":
-				fmt.Fprintf(&out, ":%d", len(args))
-			default:
-				out.WriteByte('?')
+			p.names = append(p.names, name)
+			if value.Type == "SQL Fragment" {
+				fragmentText, ok := value.Value.(string)
+				if !ok {
+					return "", fmt.Errorf("parameter :%s: SQL Fragment value must be text", name)
+				}
+				if strings.TrimSpace(fragmentText) == "" {
+					return "", fmt.Errorf("parameter :%s: SQL Fragment cannot be empty", name)
+				}
+				if p.fragments[name] {
+					return "", fmt.Errorf("parameter :%s: cyclic SQL Fragment reference", name)
+				}
+				p.fragments[name] = true
+				expanded, err := p.expand(fragmentText, true)
+				delete(p.fragments, name)
+				if err != nil {
+					return "", fmt.Errorf("parameter :%s: %w", name, err)
+				}
+				out.WriteString(expanded)
+			} else {
+				v, err := convert(value)
+				if err != nil {
+					return "", fmt.Errorf("parameter :%s: %w", name, err)
+				}
+				p.args = append(p.args, v)
+				switch p.dialect {
+				case "pgx", "postgres":
+					fmt.Fprintf(&out, "$%d", len(p.args))
+				case "sqlserver":
+					fmt.Fprintf(&out, "@p%d", len(p.args))
+				case "oracle":
+					fmt.Fprintf(&out, ":%d", len(p.args))
+				default:
+					out.WriteByte('?')
+				}
 			}
 			i = j
 			continue
 		}
+		if c == ';' && fragment {
+			return "", fmt.Errorf("SQL Fragment cannot contain a statement separator")
+		}
 		out.WriteByte(c)
 		i++
 	}
-	_ = seen
-	return out.String(), args, names, nil
+	return out.String(), nil
 }
 func isStart(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
 func isPart(c byte) bool  { return isStart(c) || c >= '0' && c <= '9' }

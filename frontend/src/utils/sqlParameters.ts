@@ -3,6 +3,26 @@ export function findSQLParameters(sql: string, dialect: string): string[] {
   return [...new Set(scanSQLParameters(sql,dialect).map(token=>token.name))];
 }
 
+export function findSQLParameterDependencies(sql: string, dialect: string, variables: Record<string,{type:string;value:string}>): string[] {
+  const names: string[] = [];
+  const activeFragments = new Set<string>();
+  const expandedFragments = new Set<string>();
+  const visit = (text: string) => {
+    for (const {name} of scanSQLParameters(text,dialect)) {
+      if (activeFragments.has(name)) throw new Error(`Cyclic SQL Fragment reference involving :${name}`);
+      if (!names.includes(name)) names.push(name);
+      const variable=variables[name];
+      if (variable?.type !== 'SQL Fragment' || expandedFragments.has(name)) continue;
+      activeFragments.add(name);
+      visit(variable.value);
+      activeFragments.delete(name);
+      expandedFragments.add(name);
+    }
+  };
+  visit(sql);
+  return names;
+}
+
 export function scanSQLParameters(sql: string, dialect: string): Array<{name:string;from:number;to:number}> {
   const tokens: Array<{name:string;from:number;to:number}> = [];
   for (let i = 0; i < sql.length;) {

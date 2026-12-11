@@ -114,11 +114,12 @@
             <q-card class="parameter-card parameter-input-card" @keyup.enter="submitParameters">
                 <q-card-section class="text-h6">Query parameters</q-card-section>
                 <q-card-section class="q-gutter-sm">
+                    <div v-if="parameterNames.some(name => parameterValues[name]?.type === 'SQL Fragment')" class="text-caption text-orange-4">SQL Fragment values are inserted as SQL syntax. Use fragments you trust; values inside them remain bound parameters.</div>
                     <div v-for="name in parameterNames" :key="name" class="parameter-row parameter-input-row">
                         <div class="font-mono parameter-name">:{{ name }}</div>
                         <q-select dense outlined v-model="parameterValues[name].type" :options="parameterTypes" label="Type" />
                         <q-toggle v-if="parameterValues[name].type === 'Boolean'" v-model="parameterValues[name].value" true-value="true" false-value="false" label="Boolean" />
-                        <q-input v-else-if="parameterValues[name].type !== 'Null'" dense outlined v-model="parameterValues[name].value" :type="parameterValues[name].type === 'Date' ? 'date' : parameterValues[name].type === 'DateTime' ? 'datetime-local' : 'text'" :label="parameterValues[name].type === 'Date' || parameterValues[name].type === 'DateTime' ? undefined : 'Value'" />
+                        <q-input v-else-if="parameterValues[name].type !== 'Null'" dense outlined v-model="parameterValues[name].value" :type="parameterValues[name].type === 'SQL Fragment' ? 'textarea' : parameterValues[name].type === 'Date' ? 'date' : parameterValues[name].type === 'DateTime' ? 'datetime-local' : 'text'" :autogrow="parameterValues[name].type === 'SQL Fragment'" :label="parameterValues[name].type === 'Date' || parameterValues[name].type === 'DateTime' ? undefined : 'Value'" />
                         <div v-else class="parameter-null">SQL NULL</div>
                         <q-select dense outlined v-model="parameterValues[name].scope" :options="scopeTypes" label="Scope" />
                     </div>
@@ -130,13 +131,14 @@
             <q-card class="parameter-card">
                 <q-card-section class="text-h6">Query variables</q-card-section>
                 <q-card-section class="q-gutter-sm">
+                    <div v-if="Object.values(editorVariables).some(variable => variable.type === 'SQL Fragment')" class="text-caption text-orange-4">SQL Fragment values are executable SQL syntax. Only use fragments you trust.</div>
                     <div v-for="(variable, name) in editorVariables" :key="name" class="parameter-row variable-manager-row">
                         <q-input dense outlined hide-bottom-space :model-value="renameDrafts[String(name)] ?? String(name)" label="Name"
                             @update:model-value="renameDrafts[String(name)] = String($event ?? '')"
                             @blur="renameVariable(String(name), renameDrafts[String(name)] ?? String(name))"
                             @keyup.enter.prevent="renameVariable(String(name), renameDrafts[String(name)] ?? String(name))" />
                         <q-select dense outlined hide-bottom-space v-model="variable.type" :options="parameterTypes" label="Type" />
-                        <q-input dense outlined hide-bottom-space v-model="variable.value" label="Value" />
+                        <q-input dense outlined hide-bottom-space v-model="variable.value" label="Value" :type="variable.type === 'SQL Fragment' ? 'textarea' : 'text'" :autogrow="variable.type === 'SQL Fragment'" />
                         <q-select class="variable-scope-select" dense outlined hide-bottom-space v-model="variable.scope" :options="scopeTypes" label="Scope" />
                         <q-btn flat round dense icon="delete" aria-label="Delete variable" @mousedown.prevent @click="deleteVariable(String(name))" />
                     </div>
@@ -193,14 +195,14 @@ import type { InspectTableInfo } from "@bindings/db-lens/internal/engine/entitie
 import SqlEditor from "./SqlEditor.vue";
 import QueryElapsedTime from "./QueryElapsedTime.vue";
 import QueryHistory from "./QueryHistory.vue";
-import { findSQLParameters } from '@/utils/sqlParameters';
+import { findSQLParameterDependencies } from '@/utils/sqlParameters';
 import { getScopedVariable, listScopedVariables, putScopedVariable, deleteScopedVariable } from '@/utils/variableScopes';
 
 const parameterDialog = ref(false);
 const variableManager = ref(false);
 const parameterNames = ref<string[]>([]);
 const renameDrafts = ref<Record<string,string>>({});
-const parameterTypes = ['String','Integer','Decimal','Boolean','Date','DateTime','Null'];
+const parameterTypes = ['String','Integer','Decimal','Boolean','Date','DateTime','Null','SQL Fragment'];
 const scopeTypes = ['query','session','global'];
 const editorVariables = computed(() => { const scoped=listScopedVariables(); return {...scoped.global,...scoped.session,...(props.activeTab?.variables ?? {})}; });
 const parameterValues = ref<Record<string,{type:string;value:string;scope:'query'|'session'|'global';assigned:boolean}>>({});
@@ -257,7 +259,9 @@ function executeActiveTab(sql: string) {
 function executeWithParameters(sql: string, forceScript: boolean) {
     if (!props.activeTab) return;
     forceScriptMode = forceScript;
-    const names = findSQLParameters(sql, dbDriver.value);
+    let names: string[];
+    try { names = findSQLParameterDependencies(sql, dbDriver.value, editorVariables.value); }
+    catch (error) { Notify.create({type:'negative',message:error instanceof Error ? error.message : String(error)}); return; }
     const vars = props.activeTab.variables ?? (props.activeTab.variables = {});
     parameterNames.value = names;
     pendingSQL = sql;
@@ -317,6 +321,7 @@ function executeScript() {
 .variable-manager-row :deep(.q-field) { min-height: 0; padding-bottom: 0; }
 .variable-manager-row :deep(.q-field__control), .variable-manager-row :deep(.q-field__marginal) { box-sizing: border-box; min-height: 36px; height: 36px; }
 .variable-manager-row :deep(.q-field__native), .variable-manager-row :deep(.q-field__input) { min-width: 0; }
+.variable-manager-row :deep(.q-field--auto-height .q-field__control), .variable-manager-row :deep(.q-field--auto-height .q-field__marginal) { height: auto; min-height: 56px; }
 .parameter-input-row { grid-template-columns: minmax(110px, 1fr) minmax(120px, .8fr) minmax(180px, 1.7fr) minmax(115px, .8fr); gap: 8px; }
 .parameter-name { overflow-wrap: anywhere; }
 .parameter-null { color: var(--text-muted); font-size: var(--ui-font-size); padding: 0 10px; }

@@ -55,6 +55,30 @@ func TestParseNullAndInvalidTypes(t *testing.T) {
 	}
 }
 
+func TestSQLFragmentExpandsCodeAndBindsNestedValues(t *testing.T) {
+	values := map[string]Parameter{
+		"condition": {Name: "condition", Type: "SQL Fragment", Value: "common_name LIKE :country AND id > :min_id"},
+		"country":   {Name: "country", Type: "String", Value: "Nepal"},
+		"min_id":    {Name: "min_id", Type: "Integer", Value: "4"},
+	}
+	query, args, names, err := Parse("SELECT * FROM countries WHERE :condition", "pgx", values)
+	if err != nil || query != "SELECT * FROM countries WHERE common_name LIKE $1 AND id > $2" || !reflect.DeepEqual(args, []any{"Nepal", int64(4)}) || !reflect.DeepEqual(names, []string{"condition", "country", "min_id"}) {
+		t.Fatalf("fragment expansion: %q %#v %v %v", query, args, names, err)
+	}
+}
+
+func TestSQLFragmentRejectsStatementsAndCycles(t *testing.T) {
+	for _, values := range []map[string]Parameter{
+		{"condition": {Name: "condition", Type: "SQL Fragment", Value: "1=1; DELETE FROM users"}},
+		{"condition": {Name: "condition", Type: "SQL Fragment", Value: "EXISTS (SELECT 1 WHERE :condition)"}},
+	} {
+		_, _, _, err := Parse("SELECT * FROM users WHERE :condition", "sqlite", values)
+		if err == nil {
+			t.Fatal("expected SQL Fragment validation failure")
+		}
+	}
+}
+
 func TestParseDialectSpecificQuotedLiterals(t *testing.T) {
 	values := map[string]Parameter{"yes": {Name: "yes", Type: "String", Value: "ok"}}
 	got, args, names, err := Parse("SELECT E'escaped\\':not_a_parameter' WHERE x=:yes", "pgx", values)

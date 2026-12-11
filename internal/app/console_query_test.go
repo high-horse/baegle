@@ -59,6 +59,38 @@ func TestQueryParametersBindValuesAndRejectMissing(t *testing.T) {
 	}
 }
 
+func TestSQLFragmentQueryBindsValuesInsideFragment(t *testing.T) {
+	service, _, conn := editService(t)
+	if _, err := conn.DB().Exec(`CREATE TEMP TABLE countries(common_name TEXT); INSERT INTO countries VALUES ('Nepal'),('Bhutan')`); err != nil {
+		t.Fatal(err)
+	}
+	direct := entities.QueryInput{Query: "SELECT common_name FROM countries AS c WHERE :condition_1", PageSize: 10, Parameters: map[string]entities.SQLParameter{
+		"condition_1": {Name: "condition_1", Type: "SQL Fragment", Value: "common_name LIKE 'Nepal'"},
+	}}
+	directResult, directErr := service.ExecuteQuery(context.Background(), direct)
+	if directErr != nil || len(directResult.Rows) != 1 || directResult.Rows[0][0] != "Nepal" {
+		t.Fatalf("direct SQL fragment result=%+v err=%v", directResult, directErr)
+	}
+	fragment := "common_name LIKE :country"
+	input := entities.QueryInput{
+		Query:    "SELECT common_name FROM countries AS c WHERE :condition_1",
+		PageSize: 10,
+		Parameters: map[string]entities.SQLParameter{
+			"condition_1": {Name: "condition_1", Type: "SQL Fragment", Value: fragment},
+			"country":     {Name: "country", Type: "String", Value: "Nepal"},
+		},
+	}
+	result, err := service.ExecuteQuery(context.Background(), input)
+	if err != nil || len(result.Rows) != 1 || result.Rows[0][0] != "Nepal" {
+		t.Fatalf("fragment result=%+v err=%v", result, err)
+	}
+	input.Parameters["country"] = entities.SQLParameter{Name: "country", Type: "String", Value: "Nepal' OR 1=1 --"}
+	result, err = service.ExecuteQuery(context.Background(), input)
+	if err != nil || len(result.Rows) != 0 {
+		t.Fatalf("nested value was not bound: %+v err=%v", result, err)
+	}
+}
+
 func TestConsoleQueryCancellationAndExclusiveExecution(t *testing.T) {
 	service, _, conn := editService(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

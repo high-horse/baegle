@@ -40,7 +40,27 @@ Values are retained according to scope:
 
 Each variable has one saved value for its selected scope. If multiple scopes define the same name, the query value takes precedence, then the session value, then the global value.
 
-Supported types are String, Integer, Decimal, Boolean, Date, DateTime, and Null. Integer, decimal, boolean, and date/time values are validated before database execution. Values are sent separately from SQL and bound by the database driver; they are never inserted into SQL text.
+Supported types are String, Integer, Decimal, Boolean, Date, DateTime, Null, and SQL Fragment. Scalar values are sent separately from SQL and bound by the database driver; they are never inserted into SQL text.
+
+## Reuse a SQL condition or subquery
+
+Use **SQL Fragment** only when a variable must represent SQL syntax, such as a condition or subquery. For example, create a query-scoped variable named `condition_1`, set its type to **SQL Fragment**, and set its value to:
+
+```sql
+common_name LIKE :country
+```
+
+Then write:
+
+```sql
+SELECT *
+FROM `countries` AS c
+WHERE :condition_1;
+```
+
+Create a String variable named `country` with value `Nepal`. Baegle expands the explicitly typed fragment as SQL syntax, then binds `:country` as a normal value. Missing nested parameters are included in the parameter prompt. Fragments may reference other SQL Fragment variables too.
+
+SQL Fragment is executable SQL, unlike String. Use only SQL fragments you trust. Fragments cannot contain statement separators, and recursive fragment references are rejected. Keep user-provided data in scalar parameters inside the fragment rather than embedding it in the fragment text.
 
 The portable syntax is recognized outside quoted strings, quoted identifiers, and comments. PostgreSQL `::` casts are preserved. Repeated names bind the same value at each occurrence. For positional drivers, Baegle emits one positional argument per occurrence. Query scripts use the same parameter bindings; define and save values from the Variables dialog before using **Run script**.
 
