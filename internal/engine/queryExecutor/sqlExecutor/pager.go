@@ -43,11 +43,19 @@ func (p *Pager) Open(ctx context.Context, db *sql.DB, connection, query string, 
 	return p.open(ctx, db, connection, query, size, 0, nil)
 }
 
+func (p *Pager) OpenArgs(ctx context.Context, db *sql.DB, connection, query string, size int, args ...any) (*entities.QueryResult, error) {
+	return p.openArgs(ctx, db, connection, query, size, 0, nil, args...)
+}
+
 func (p *Pager) OpenPage(ctx context.Context, db *sql.DB, connection, query string, size int, offset int64, total int64) (*entities.QueryResult, error) {
 	return p.open(ctx, db, connection, query, size, offset, &total)
 }
 
 func (p *Pager) open(ctx context.Context, db *sql.DB, connection, query string, size int, offset int64, total *int64) (*entities.QueryResult, error) {
+	return p.openArgs(ctx, db, connection, query, size, offset, total)
+}
+
+func (p *Pager) openArgs(ctx context.Context, db *sql.DB, connection, query string, size int, offset int64, total *int64, args ...any) (*entities.QueryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -79,7 +87,7 @@ func (p *Pager) open(ctx context.Context, db *sql.DB, connection, query string, 
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
 	start := time.Now()
-	rows, err := db.QueryContext(streamCtx, query)
+	rows, err := db.QueryContext(streamCtx, query, args...)
 	if err == nil {
 		c.rows = rows
 		var types []*sql.ColumnType

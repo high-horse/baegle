@@ -157,7 +157,7 @@ import ScriptResults from "./ScriptResults.vue";
 
 defineProps<{ tab: QueryTab; showResults: boolean }>();
 const emit = defineEmits<{
-    execute: [id: string, sql: string];
+    execute: [id: string, sql: string, parameters?: Record<string,{name:string;type:string;value:any}>];
     hideResults: [];
     openTable: [node: { id: string; label: string; type: string; schema: string; database: string }];
 }>();
@@ -167,7 +167,7 @@ const queryConsoleRef = ref<InstanceType<typeof QueryConsole> | null>(null);
 const tableGridRef = ref<InstanceType<typeof ResultGrid> | null>(null);
 defineExpose({ saveTableChanges: () => tableGridRef.value?.saveChanges() });
 const editorHeight = ref(45);
-function executeQuery(id: string, sql: string) { emit("execute", id, sql); }
+function executeQuery(id: string, sql: string, parameters?: Record<string,{name:string;type:string;value:any}>) { emit("execute", id, sql, parameters); }
 function hideResults() { emit("hideResults"); }
 function handleTableSelect(node: { id: string; label: string; type: string; schema: string; database: string }) {
     emit("openTable", node);

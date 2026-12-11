@@ -148,9 +148,9 @@ function hideResults() {
     showResults.value = false;
 }
 
-async function executeQuery(id: string, sql: string) {
+async function executeQuery(id: string, sql: string, parameters?: Record<string,{name:string;type:string;value:any}>) {
     showResults.value = true;
-    await queryTabsStore.execute(id, sql);
+    await queryTabsStore.execute(id, sql, false, false, parameters);
 }
 
 
@@ -311,11 +311,18 @@ async function setActiveSession() {
 }
 
 function handleCreateTabShortcut(event: KeyboardEvent) {
-    if (event.ctrlKey && event.key.toLowerCase() === "t") {
+    if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "t") {
         event.preventDefault();
 
         queryTabsStore.createTab();
     }
+}
+
+function handleReopenClosedTabShortcut(event: KeyboardEvent) {
+    if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey || event.isComposing || event.key.toLowerCase() !== 't') return;
+    event.preventDefault();
+    event.stopPropagation();
+    queryTabsStore.reopenClosedTab();
 }
 
 function handleSaveConsoleShortcut(event: KeyboardEvent) {
@@ -368,7 +375,7 @@ function handleRefreshTableShortcut(event: KeyboardEvent) {
 }
 
 function handleCloseTabShortcut(event: KeyboardEvent) {
-    if (event.ctrlKey && event.key.toLowerCase() === "w") {
+    if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "w") {
         event.preventDefault();
 
         if (queryTabsStore.activeTabId) {
@@ -396,6 +403,7 @@ onBeforeMount(() => {
     window.addEventListener("keydown", handleSwitchTabShortcut, true);
     window.addEventListener("keydown", handleRefreshTableShortcut, true);
     window.addEventListener("keydown", handleCreateTabShortcut);
+    window.addEventListener("keydown", handleReopenClosedTabShortcut, true);
     window.addEventListener("keydown", handleCloseTabShortcut);
     window.addEventListener("keydown", handleToggleResultTabShortcut);
 });
@@ -410,6 +418,7 @@ onBeforeUnmount(() => {
     window.removeEventListener("keydown", handleSwitchTabShortcut, true);
     window.removeEventListener("keydown", handleRefreshTableShortcut, true);
     window.removeEventListener("keydown", handleCreateTabShortcut);
+    window.removeEventListener("keydown", handleReopenClosedTabShortcut, true);
     window.removeEventListener("keydown", handleCloseTabShortcut);
     window.removeEventListener("keydown", handleToggleResultTabShortcut);
   

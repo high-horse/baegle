@@ -10,8 +10,10 @@ import (
 	"time"
 
 	manager "db-lens/internal/engine/connectionManager"
+	"db-lens/internal/engine/entities"
 	"db-lens/internal/engine/queryExecutor/detector"
 	"db-lens/internal/engine/queryExecutor/sqlExecutor"
+	"db-lens/internal/engine/sqlparams"
 	"db-lens/internal/engine/sqlscript"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -65,7 +67,7 @@ func (s *DbService) GetConsoleScriptProgress(consoleID, requestID string) *Scrip
 
 // ExecuteConsoleScript runs the edited text on one session. Explicit transaction
 // statements in the script control commits; autocommitted statements remain on error.
-func (s *DbService) ExecuteConsoleScript(ctx context.Context, consoleID, requestID, connectionID, text string) (*ScriptResult, error) {
+func (s *DbService) ExecuteConsoleScript(ctx context.Context, consoleID, requestID, connectionID, text string, supplied map[string]entities.SQLParameter) (*ScriptResult, error) {
 	ctx, finish, err := s.beginConsoleQuery(ctx, consoleID, requestID)
 	if err != nil {
 		return nil, err
@@ -95,10 +97,24 @@ func (s *DbService) ExecuteConsoleScript(ctx context.Context, consoleID, request
 	if len(statements) == 0 {
 		return nil, fmt.Errorf("the script contains no SQL statements")
 	}
+	parameters := map[string]sqlparams.Parameter{}
+	if supplied != nil {
+		for name, value := range supplied {
+			parameters[name] = sqlparams.Parameter{Name: name, Type: value.Type, Value: value.Value}
+		}
+	}
 	if conn.Config().ReadOnly {
 		// Validate the entire script before executing its first statement.
 		for i, statement := range statements {
-			if err := sqlExecutor.CheckReadOnlySQL(statement.SQL, conn.Type()); err != nil {
+			checkSQL := statement.SQL
+			if statement.CopyData == nil {
+				bound, _, _, bindErr := sqlparams.Parse(statement.SQL, conn.Type(), parameters)
+				if bindErr != nil {
+					return nil, fmt.Errorf("statement %d (line %d): %w", i+1, statement.Line, bindErr)
+				}
+				checkSQL = bound
+			}
+			if err := sqlExecutor.CheckReadOnlySQL(checkSQL, conn.Type()); err != nil {
 				return nil, fmt.Errorf("statement %d (line %d): %w", i+1, statement.Line, err)
 			}
 		}
@@ -146,7 +162,12 @@ func (s *DbService) ExecuteConsoleScript(ctx context.Context, consoleID, request
 					return err
 				})
 			} else {
-				err = executeScriptStatement(ctx, session, conn.Type(), statement.SQL, &entry, &remainingRows)
+				boundSQL, args, _, bindErr := sqlparams.Parse(statement.SQL, conn.Type(), parameters)
+				if bindErr != nil {
+					err = bindErr
+				} else {
+					err = executeScriptStatement(ctx, session, conn.Type(), boundSQL, &entry, &remainingRows, args...)
+				}
 			}
 		}
 		entry.Duration = time.Since(statementStart).Milliseconds()
@@ -170,14 +191,14 @@ func (s *DbService) ExecuteConsoleScript(ctx context.Context, consoleID, request
 
 var scriptReturning = regexp.MustCompile(`(?i)\b(RETURNING|OUTPUT)\b`)
 
-func executeScriptStatement(ctx context.Context, session *sql.Conn, dialect, text string, entry *ScriptStatementResult, remaining *int) error {
+func executeScriptStatement(ctx context.Context, session *sql.Conn, dialect, text string, entry *ScriptStatementResult, remaining *int, args ...any) error {
 	if dialect == "pgx" {
 		dialect = "postgres"
 	}
 	// Never retry an execution through a different API: a failed statement may
 	// already have changed data. RETURNING/OUTPUT must use the row-returning API.
 	if !scriptReturning.MatchString(text) && detector.For(dialect).Detect(text) == detector.KindExec {
-		result, err := session.ExecContext(ctx, text)
+		result, err := session.ExecContext(ctx, text, args...)
 		if err != nil {
 			return err
 		}
@@ -186,7 +207,7 @@ func executeScriptStatement(ctx context.Context, session *sql.Conn, dialect, tex
 		}
 		return nil
 	}
-	rows, err := session.QueryContext(ctx, text)
+	rows, err := session.QueryContext(ctx, text, args...)
 	if err != nil {
 		return err
 	}

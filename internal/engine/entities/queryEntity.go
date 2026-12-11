@@ -21,15 +21,22 @@ const (
 )
 
 type QueryInput struct {
-	Query         string             `json:"query"`
-	Cursor        string             `json:"cursor"`
-	Type          QueryExecutionType `json:"type"`
-	PageSize      int                `json:"pageSize"`
-	Page          int                `json:"page"`
-	SortColumn    int                `json:"sortColumn,omitempty"`
-	SortDirection string             `json:"sortDirection,omitempty"`
-	Where         string             `json:"where,omitempty"`
-	OrderBy       string             `json:"orderBy,omitempty"`
+	Query         string                  `json:"query"`
+	Parameters    map[string]SQLParameter `json:"parameters,omitempty"`
+	Cursor        string                  `json:"cursor"`
+	Type          QueryExecutionType      `json:"type"`
+	PageSize      int                     `json:"pageSize"`
+	Page          int                     `json:"page"`
+	SortColumn    int                     `json:"sortColumn,omitempty"`
+	SortDirection string                  `json:"sortDirection,omitempty"`
+	Where         string                  `json:"where,omitempty"`
+	OrderBy       string                  `json:"orderBy,omitempty"`
+}
+
+type SQLParameter struct {
+	Name  string `json:"name"`
+	Type  string `json:"type,omitempty"`
+	Value any    `json:"value"`
 }
 
 type QueryResult struct {

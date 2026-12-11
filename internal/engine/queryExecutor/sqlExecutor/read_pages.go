@@ -136,7 +136,7 @@ func PageableDialectSQL(query, dialect string) (string, bool) {
 	return base, ok
 }
 
-func CountReadDialect(ctx context.Context, db *sql.DB, query, dialect string) (int64, error) {
+func CountReadDialect(ctx context.Context, db *sql.DB, query, dialect string, args ...any) (int64, error) {
 	base, ok := PageableDialectSQL(query, dialect)
 	if !ok {
 		return 0, fmt.Errorf("this statement does not support row counting")
@@ -150,10 +150,10 @@ func CountReadDialect(ctx context.Context, db *sql.DB, query, dialect string) (i
 	if dialect == "sqlserver" {
 		count = "COUNT_BIG(*)"
 	}
-	err := db.QueryRowContext(ctx, "SELECT "+count+" FROM (\n"+base+"\n)"+alias).Scan(&total)
+	err := db.QueryRowContext(ctx, "SELECT "+count+" FROM (\n"+base+"\n)"+alias, args...).Scan(&total)
 	if isDuplicateColumnError(err) {
 		// A top-level SELECT allows repeated labels; a derived table does not.
-		rows, readErr := db.QueryContext(ctx, base)
+		rows, readErr := db.QueryContext(ctx, base, args...)
 		if readErr != nil {
 			return 0, readErr
 		}

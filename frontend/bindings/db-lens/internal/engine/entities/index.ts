@@ -13,6 +13,7 @@ export type {
     QueryInput,
     QueryResult,
     RowChange,
+    SQLParameter,
     SSHConfig,
     TableChanges,
     TableEditInfo,

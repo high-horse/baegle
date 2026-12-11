@@ -25,8 +25,8 @@ SELECT name, NULL AS empty, 9007199254740993 AS big FROM imported;
 WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1100) SELECT x FROM n;
 INSERT INTO imported VALUES(2, 'after preview');
 SELECT count(*) AS total FROM imported;
-SELECT * FROM missing;
-INSERT INTO imported VALUES(3, 'must not run');`)
+		SELECT * FROM missing;
+		INSERT INTO imported VALUES(3, 'must not run');`, nil)
 	if err != nil || result.Completed != 6 || result.Total != 8 || len(result.Statements) != 7 || result.Error == "" {
 		t.Fatalf("script summary: %+v %v", result, err)
 	}
@@ -57,6 +57,21 @@ INSERT INTO imported VALUES(3, 'must not run');`)
 	// The script's temporary table must not leak onto a pooled connection.
 	if _, err := conn.DB().Exec("SELECT * FROM imported"); err == nil {
 		t.Fatal("script session returned to pool")
+	}
+}
+
+func TestScriptBindsRepeatedParametersAcrossStatements(t *testing.T) {
+	s, table, _ := editService(t)
+	value := "safe'; DROP TABLE users; --"
+	params := map[string]entities.SQLParameter{"value": {Name: "value", Type: "String", Value: value}}
+	result, err := s.ExecuteConsoleScript(context.Background(), "params", "1", table.ConnectionID, "SELECT :value AS first; SELECT :value AS second;", params)
+	if err != nil || result.Error != "" || result.Completed != 2 || len(result.Statements) != 2 {
+		t.Fatalf("script result=%+v err=%v", result, err)
+	}
+	for i, statement := range result.Statements {
+		if got := statement.Results[0].Rows[0][0]; got != value {
+			t.Fatalf("statement %d got %v", i+1, got)
+		}
 	}
 }
 
@@ -91,7 +106,7 @@ func TestScriptBatchMultipleResultSets(t *testing.T) {
 func TestScriptExecutionAndTransactionCleanup(t *testing.T) {
 	s, table, conn := editService(t)
 	ctx := context.Background()
-	result, err := s.ExecuteConsoleScript(ctx, "c", "1", table.ConnectionID, "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT);\nINSERT INTO items VALUES(1,'one; two');\nINSERT INTO items VALUES(1,'duplicate');\nINSERT INTO items VALUES(2,'not run');")
+	result, err := s.ExecuteConsoleScript(ctx, "c", "1", table.ConnectionID, "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT);\nINSERT INTO items VALUES(1,'one; two');\nINSERT INTO items VALUES(1,'duplicate');\nINSERT INTO items VALUES(2,'not run');", nil)
 	if err != nil || result.Completed != 2 || result.ErrorLine != 3 || result.Error == "" {
 		t.Fatalf("script error: %+v %v", result, err)
 	}
@@ -99,18 +114,18 @@ func TestScriptExecutionAndTransactionCleanup(t *testing.T) {
 	if err = conn.DB().QueryRow("SELECT count(*) FROM items").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("autocommitted rows: %d %v", count, err)
 	}
-	result, err = s.ExecuteConsoleScript(ctx, "c", "2", table.ConnectionID, "BEGIN; INSERT INTO items VALUES(2,'rollback'); INSERT INTO missing VALUES(1); COMMIT;")
+	result, err = s.ExecuteConsoleScript(ctx, "c", "2", table.ConnectionID, "BEGIN; INSERT INTO items VALUES(2,'rollback'); INSERT INTO missing VALUES(1); COMMIT;", nil)
 	if err != nil || result.Error == "" {
 		t.Fatalf("transaction error: %+v %v", result, err)
 	}
 	if err = conn.DB().QueryRow("SELECT count(*) FROM items").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("unfinished transaction leaked: %d %v", count, err)
 	}
-	result, err = s.ExecuteConsoleScript(ctx, "c", "3", table.ConnectionID, "BEGIN; INSERT INTO items VALUES(2,'commit'); COMMIT;")
+	result, err = s.ExecuteConsoleScript(ctx, "c", "3", table.ConnectionID, "BEGIN; INSERT INTO items VALUES(2,'commit'); COMMIT;", nil)
 	if err != nil || result.Error != "" || result.Completed != 3 {
 		t.Fatalf("transaction success: %+v %v", result, err)
 	}
-	if _, err = s.ExecuteConsoleScript(ctx, "c", "4", "other", "DELETE FROM items"); err == nil {
+	if _, err = s.ExecuteConsoleScript(ctx, "c", "4", "other", "DELETE FROM items", nil); err == nil {
 		t.Fatal("cross connection execution accepted")
 	}
 	config := conn.Config()
@@ -118,7 +133,7 @@ func TestScriptExecutionAndTransactionCleanup(t *testing.T) {
 	if _, err = s.Connect(ctx, config); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ExecuteConsoleScript(ctx, "c", "5", table.ConnectionID, "DELETE FROM items"); err == nil {
+	if _, err = s.ExecuteConsoleScript(ctx, "c", "5", table.ConnectionID, "DELETE FROM items", nil); err == nil {
 		t.Fatal("read-only execution accepted")
 	}
 }
@@ -129,7 +144,7 @@ func TestScriptCancellationAndSharedConsoleLock(t *testing.T) {
 	done := make(chan *ScriptResult, 1)
 	errs := make(chan error, 1)
 	go func() {
-		result, err := s.ExecuteConsoleScript(ctx, "c", "long", table.ConnectionID, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000000000) SELECT sum(x) FROM n; CREATE TABLE should_not_run(id INTEGER);")
+		result, err := s.ExecuteConsoleScript(ctx, "c", "long", table.ConnectionID, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000000000) SELECT sum(x) FROM n; CREATE TABLE should_not_run(id INTEGER);", nil)
 		if err != nil {
 			errs <- err
 		} else {

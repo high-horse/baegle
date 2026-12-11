@@ -13,7 +13,7 @@ import { linter, type Diagnostic } from "@codemirror/lint";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { format } from "sql-formatter";
 import { Notify } from "quasar";
-import { EditorView, keymap, tooltips } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate, keymap, tooltips } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
@@ -30,12 +30,14 @@ import type { InspectTableInfo } from "@bindings/db-lens/internal/engine/entitie
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useResultSettingsStore } from "@/stores/resultSettingsStore";
 import { acceptCompletion, autocompletion, type CompletionContext } from "@codemirror/autocomplete";
+import { scanSQLParameters } from '@/utils/sqlParameters';
 
 const props = defineProps<{
     modelValue: string;
     viewport?: ConsoleViewport;
     dbDriver: DatabaseDriver;
     tables?: InspectTableInfo[];
+    variables?: Record<string,{type:string;value:string}>;
 }>();
 
 const emit = defineEmits<{
@@ -56,6 +58,24 @@ let editorView: EditorView | null = null;
 let viewport: ReturnType<typeof trackConsoleViewport> | undefined;
 const sqlDialect = new Compartment();
 const editorFont = new Compartment();
+const parameterMarks = new Compartment();
+
+function parameterMarkExtension() {
+    return [ViewPlugin.fromClass(class {
+        decorations: DecorationSet;
+        constructor(view: EditorView) { this.decorations = this.build(view); }
+        update(update: ViewUpdate) { if (update.docChanged) this.decorations = this.build(update.view); }
+        build(view: EditorView) {
+            const text = view.state.doc.toString();
+            return Decoration.set(scanSQLParameters(text, props.dbDriver).map(token => Decoration.mark({
+                class: `cm-sql-parameter${props.variables?.[token.name] ? '' : ' cm-sql-parameter-undefined'}`,
+            }).range(token.from, token.to)), true);
+        }
+    }, { decorations: value => value.decorations }), EditorView.theme({
+        '.cm-sql-parameter': { color: 'var(--accent-color)', fontWeight: '600' },
+        '.cm-sql-parameter-undefined': { textDecoration: 'underline wavy #f87171', textUnderlineOffset: '3px' },
+    })];
+}
 
 function fontExtension() {
     return EditorView.theme({
@@ -66,6 +86,9 @@ function fontExtension() {
 watch(() => resultSettings.settings.consoleFontSize, () => {
     editorView?.dispatch({ effects: editorFont.reconfigure(fontExtension()) });
 });
+watch(() => [props.variables, props.dbDriver] as const, () => {
+    editorView?.dispatch({ effects: parameterMarks.reconfigure(parameterMarkExtension()) });
+}, { deep: true });
 
 
 const completionTableLookup = computed(() => {
@@ -107,9 +130,18 @@ function languageExtension(driver: string) {
             activateOnTyping: true,
             defaultKeymap: true,
             closeOnBlur: true,
-            override: isJSONDriver(driver) ? [] : [completeSQLSchema, keywordCompletionSource(getDialect(driver), true)],
+            override: isJSONDriver(driver) ? [] : [completeVariables, completeSQLSchema, keywordCompletionSource(getDialect(driver), true)],
         }),
     ];
+}
+
+function completeVariables(context: CompletionContext) {
+    const word = context.matchBefore(/:[A-Za-z0-9_]*/);
+    if (!word || word.from === word.to && !context.explicit) return null;
+    const prefix = word.text.slice(1).toLowerCase();
+    return { from: word.from, options: Object.entries(props.variables ?? {}).filter(([name]) => name.toLowerCase().startsWith(prefix)).map(([name, variable]) => ({
+        label: `:${name}`, apply: `:${name}`, detail: variable.type || 'String', type: 'variable',
+    })) };
 }
 
 function sqlSyntaxLinter(view: EditorView): Diagnostic[] {
@@ -251,6 +283,7 @@ onMounted(() => {
             sqlDialect.of(
                 languageExtension(props.dbDriver),
             ),
+            parameterMarks.of(parameterMarkExtension()),
 
             // linter(sqlSyntaxLinter, {
             //     delay: 300,

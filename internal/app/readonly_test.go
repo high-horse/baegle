@@ -50,11 +50,11 @@ func TestReadOnlyConnectionQueriesAndNativeProtection(t *testing.T) {
 	if err != nil || info.CanInsert || info.CanModify {
 		t.Fatalf("read-only editor: %+v %v", info, err)
 	}
-	reads, err := s.ExecuteConsoleScript(ctx, "readonly", "script", config.ID, "SELECT * FROM items; SELECT count(*) FROM items;")
+	reads, err := s.ExecuteConsoleScript(ctx, "readonly", "script", config.ID, "SELECT * FROM items; SELECT count(*) FROM items;", nil)
 	if err != nil || reads.Completed != 2 || reads.Error != "" {
 		t.Fatalf("read script failed: %+v %v", reads, err)
 	}
-	if _, err := s.ExecuteConsoleScript(ctx, "readonly", "mixed", config.ID, "SELECT * FROM items; DELETE FROM items;"); err == nil {
+	if _, err := s.ExecuteConsoleScript(ctx, "readonly", "mixed", config.ID, "SELECT * FROM items; DELETE FROM items;", nil); err == nil {
 		t.Fatal("mixed script accepted")
 	}
 	if _, err := s.SaveTableChanges(ctx, entities.TableChanges{Table: table, Changes: []entities.RowChange{{Operation: "delete"}}}); err == nil {

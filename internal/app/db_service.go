@@ -14,6 +14,7 @@ import (
 	"db-lens/internal/engine/entities"
 	"db-lens/internal/engine/factory"
 	"db-lens/internal/engine/queryExecutor/sqlExecutor"
+	"db-lens/internal/engine/sqlparams"
 	"db-lens/internal/engine/transports"
 	"db-lens/internal/types"
 	"fmt"
@@ -285,8 +286,16 @@ func (s *DbService) ExecuteQuery(ctx context.Context, queryInput entities.QueryI
 	if queryInput.Cursor != "" && queryInput.Type != entities.QueryExecutionCount {
 		s.pager.Close(queryInput.Cursor, conn.ID())
 	}
+	parameters := make(map[string]sqlparams.Parameter, len(queryInput.Parameters))
+	for name, value := range queryInput.Parameters {
+		parameters[name] = sqlparams.Parameter{Name: name, Type: value.Type, Value: value.Value}
+	}
+	boundSQL, boundArgs, _, err := sqlparams.Parse(queryInput.Query, conn.Type(), parameters)
+	if err != nil {
+		return nil, err
+	}
 	if conn.Config().ReadOnly {
-		if err := sqlExecutor.CheckReadOnlySQL(queryInput.Query, conn.Type()); err != nil {
+		if err := sqlExecutor.CheckReadOnlySQL(boundSQL, conn.Type()); err != nil {
 			return nil, err
 		}
 		if queryInput.Where != "" {
@@ -299,7 +308,7 @@ func (s *DbService) ExecuteQuery(ctx context.Context, queryInput entities.QueryI
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := driver.Parser().Parse(queryInput.Query)
+	parsed, err := driver.Parser().Parse(boundSQL)
 	if err != nil {
 		return nil, fmt.Errorf("query parsing error: %w", err)
 	}
@@ -313,7 +322,7 @@ func (s *DbService) ExecuteQuery(ctx context.Context, queryInput entities.QueryI
 		if err != nil {
 			return nil, err
 		}
-		total, err := sqlExecutor.CountReadDialect(ctx, sqlConn.DB(), filtered, conn.Type())
+		total, err := sqlExecutor.CountReadDialect(ctx, sqlConn.DB(), filtered, conn.Type(), boundArgs...)
 		if err != nil {
 			return nil, fmt.Errorf("count result rows: %w", err)
 		}
@@ -324,20 +333,20 @@ func (s *DbService) ExecuteQuery(ctx context.Context, queryInput entities.QueryI
 	// a failed execution as a query: mutations must execute only once.
 	head := enterprise.Head(parsed.RawSQL)
 	command := (conn.Type() == "oracle" || conn.Type() == "db2") && head != "SELECT" && head != "WITH" && head != "VALUES" && head != "TABLE" && head != "CALL"
-	if _, pageable := sqlExecutor.PageableDialectSQL(parsed.RawSQL, conn.Type()); pageable {
+	if _, pageable := sqlExecutor.PageableDialectSQL(parsed.RawSQL, conn.Type()); pageable && len(boundArgs) == 0 {
 		queryInput.Query = parsed.RawSQL
 		result, err = s.pager.OpenRead(ctx, sqlConn.DB(), conn.ID(), conn.Type(), queryInput)
 	} else if queryInput.Type == entities.QueryExecutionNavigate || queryInput.SortColumn != 0 || queryInput.Where != "" || queryInput.OrderBy != "" {
 		return nil, fmt.Errorf("this statement does not support counted page navigation or sorting")
 	} else if command {
 		var execution sql.Result
-		execution, err = sqlConn.DB().ExecContext(ctx, parsed.RawSQL)
+		execution, err = sqlConn.DB().ExecContext(ctx, boundSQL, boundArgs...)
 		if err == nil {
 			affected, _ := execution.RowsAffected()
 			result = &entities.QueryResult{RowsAffected: affected, IsQuery: false, PageSize: queryInput.PageSize, StartRow: 1}
 		}
 	} else {
-		result, err = s.pager.Open(ctx, sqlConn.DB(), conn.ID(), parsed.RawSQL, queryInput.PageSize)
+		result, err = s.pager.OpenArgs(ctx, sqlConn.DB(), conn.ID(), boundSQL, queryInput.PageSize, boundArgs...)
 	}
 	if err == nil {
 		// Do not mutate the page cached by the cursor.

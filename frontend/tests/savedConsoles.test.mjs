@@ -83,6 +83,26 @@ test('queries from one connection do not restore into another', async () => {
     assert.equal(store.tabs[0].sql, 'SELECT 1');
 });
 
+test('Ctrl+Shift+T state can reopen both query consoles and table result tabs', async () => {
+    const { store } = setup();
+    const query = store.tabs[0];
+    store.updateSql(query.id, 'SELECT * FROM users WHERE country = :country');
+    query.variables = { country: { type: 'String', value: 'Nepal', scope: 'query', set: true } };
+    await store.closeTab(query.id);
+    const reopenedQuery = store.reopenClosedTab();
+    assert.equal(reopenedQuery.type, 'query');
+    assert.equal(reopenedQuery.sql, 'SELECT * FROM users WHERE country = :country');
+    assert.equal(reopenedQuery.variables.country.value, 'Nepal');
+
+    const result = store.createResultTab('users', '1', { name: 'users', schema: 'public', database: 'app' });
+    await store.closeTab(result.id);
+    const reopenedResult = store.reopenClosedTab();
+    assert.equal(reopenedResult.type, 'result');
+    assert.deepEqual(reopenedResult.tableRef, { name: 'users', schema: 'public', database: 'app' });
+    assert.equal(reopenedResult.needsTableRestore, true);
+    assert.equal(store.activeTabId, reopenedResult.id);
+});
+
 test('edits made during saving remain modified until the next autosave', async () => {
     const { store, service } = setup();
     const id = store.tabs[0].id;

@@ -48,6 +48,7 @@ export interface QueryTab {
   type: QueryTabType;
   
   sql: string;
+  variables?: Record<string, { type: string; value: string; scope?: 'query' | 'session' | 'global'; set?: boolean }>;
   result: QueryResult | null;
 
   loading: boolean;

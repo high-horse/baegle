@@ -30,6 +30,7 @@
                 class="flex flex-nowrap shrink-0 items-center gap-2 text-[length:var(--ui-font-size)] text-[var(--text-muted)]"
             >
                 <QueryHistory />
+                <q-btn flat dense no-caps size="sm" class="query-action" icon="tune" label="Variables" title="Manage query variables" @click="openVariableManager" />
                 <span v-if="isNoSQL(dbDriver)">{{ dbDriver === 'cassandra' ? 'CQL' : dbDriver === 'redis' ? 'Redis command array' : dbDriver === 'couchdb' ? 'CouchDB JSON request' : 'MongoDB JSON command' }}</span>
                 <q-btn flat dense no-caps size="sm" class="query-action" icon="save" label="Save" color="primary" :loading="activeTab.savingConsole" :disable="activeTab.closing" title="Save console (Ctrl+S)" aria-label="Save console" @click="queryTabsStore.saveConsole(activeTab.id)" />
                 <span>{{ activeTab.stopping ? 'Stopping…' : activeTab.runningScript ? activeTab.scriptProgress?.total ? `Statement ${activeTab.scriptProgress.current} of ${activeTab.scriptProgress.total} · ${activeTab.scriptProgress.completed} completed` : 'Preparing script…' : activeTab.runningQuery ? 'Query running…' : 'Ctrl + Enter' }}</span>
@@ -101,6 +102,7 @@
                 @viewport-change="activeTab.consoleViewport = $event"
                 :db-driver="dbDriver"
                 :tables="connectionStore.activeConnectionMetadata ?? []"
+                :variables="editorVariables"
                 @update:model-value="handleSqlUpdate"
                 @execute="executeActiveTab"
                 @execute-script="executeScript"
@@ -108,9 +110,45 @@
             />
         </div>
 
+        <q-dialog v-model="parameterDialog">
+            <q-card class="parameter-card parameter-input-card" @keyup.enter="submitParameters">
+                <q-card-section class="text-h6">Query parameters</q-card-section>
+                <q-card-section class="q-gutter-sm">
+                    <div v-for="name in parameterNames" :key="name" class="parameter-row parameter-input-row">
+                        <div class="font-mono parameter-name">:{{ name }}</div>
+                        <q-select dense outlined v-model="parameterValues[name].type" :options="parameterTypes" label="Type" />
+                        <q-toggle v-if="parameterValues[name].type === 'Boolean'" v-model="parameterValues[name].value" true-value="true" false-value="false" label="Boolean" />
+                        <q-input v-else-if="parameterValues[name].type !== 'Null'" dense outlined v-model="parameterValues[name].value" :type="parameterValues[name].type === 'Date' ? 'date' : parameterValues[name].type === 'DateTime' ? 'datetime-local' : 'text'" :label="parameterValues[name].type === 'Date' || parameterValues[name].type === 'DateTime' ? undefined : 'Value'" />
+                        <div v-else class="parameter-null">SQL NULL</div>
+                        <q-select dense outlined v-model="parameterValues[name].scope" :options="scopeTypes" label="Scope" />
+                    </div>
+                </q-card-section>
+                <q-card-actions align="right"><q-btn flat label="Cancel" @click="parameterDialog=false" /><q-btn unelevated color="primary" text-color="black" label="Run" @click="submitParameters" /></q-card-actions>
+            </q-card>
+        </q-dialog>
+        <q-dialog v-model="variableManager">
+            <q-card class="parameter-card">
+                <q-card-section class="text-h6">Query variables</q-card-section>
+                <q-card-section class="q-gutter-sm">
+                    <div v-for="(variable, name) in editorVariables" :key="name" class="parameter-row variable-manager-row">
+                        <q-input dense outlined hide-bottom-space :model-value="renameDrafts[String(name)] ?? String(name)" label="Name"
+                            @update:model-value="renameDrafts[String(name)] = String($event ?? '')"
+                            @blur="renameVariable(String(name), renameDrafts[String(name)] ?? String(name))"
+                            @keyup.enter.prevent="renameVariable(String(name), renameDrafts[String(name)] ?? String(name))" />
+                        <q-select dense outlined hide-bottom-space v-model="variable.type" :options="parameterTypes" label="Type" />
+                        <q-input dense outlined hide-bottom-space v-model="variable.value" label="Value" />
+                        <q-select class="variable-scope-select" dense outlined hide-bottom-space v-model="variable.scope" :options="scopeTypes" label="Scope" />
+                        <q-btn flat round dense icon="delete" aria-label="Delete variable" @mousedown.prevent @click="deleteVariable(String(name))" />
+                    </div>
+                    <div v-if="!Object.keys(editorVariables).length" class="text-[var(--text-muted)]">No variables yet. Create one or run a query with an undefined :parameter.</div>
+                </q-card-section>
+                <q-card-actions align="between"><q-btn flat label="Add variable" icon="add" @click="addVariable" /><q-btn unelevated color="primary" text-color="black" label="Done" @click="saveVariableManager" /></q-card-actions>
+            </q-card>
+        </q-dialog>
+
         <!-- No active query -->
         <div
-            v-else
+            v-if="!activeTab"
             class="flex-1 min-h-0 min-w-0 flex flex-col flex-nowrap items-center justify-center gap-3 bg-[var(--surface-data)]"
         >
             <q-icon
@@ -139,6 +177,7 @@
 
 <script setup lang="ts">
 import { ref, computed } from "vue";
+import { Notify } from 'quasar';
 import { formatDuration } from "@/utils/formatDuration";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryTabsStore } from "@/stores/queryTabsStore";
@@ -154,6 +193,23 @@ import type { InspectTableInfo } from "@bindings/db-lens/internal/engine/entitie
 import SqlEditor from "./SqlEditor.vue";
 import QueryElapsedTime from "./QueryElapsedTime.vue";
 import QueryHistory from "./QueryHistory.vue";
+import { findSQLParameters } from '@/utils/sqlParameters';
+import { getScopedVariable, listScopedVariables, putScopedVariable, deleteScopedVariable } from '@/utils/variableScopes';
+
+const parameterDialog = ref(false);
+const variableManager = ref(false);
+const parameterNames = ref<string[]>([]);
+const renameDrafts = ref<Record<string,string>>({});
+const parameterTypes = ['String','Integer','Decimal','Boolean','Date','DateTime','Null'];
+const scopeTypes = ['query','session','global'];
+const editorVariables = computed(() => { const scoped=listScopedVariables(); return {...scoped.global,...scoped.session,...(props.activeTab?.variables ?? {})}; });
+const parameterValues = ref<Record<string,{type:string;value:string;scope:'query'|'session'|'global';assigned:boolean}>>({});
+let pendingSQL = '';
+function openVariableManager() { if (props.activeTab) { props.activeTab.variables ??= {}; variableManager.value = true; } }
+function addVariable() { if (!props.activeTab) return; props.activeTab.variables ??= {}; let index=1; while (editorVariables.value[`variable_${index}`]) index++; props.activeTab.variables[`variable_${index}`]={type:'String',value:'',scope:'query',set:false}; }
+function deleteVariable(name: string) { const variable=editorVariables.value[name]; if (variable?.scope && variable.scope!=='query') deleteScopedVariable(name,variable.scope); if (props.activeTab?.variables) delete props.activeTab.variables[name]; delete renameDrafts.value[name]; }
+function renameVariable(oldName: string, candidate: string) { const name=candidate.trim(); if (!name || name===oldName) { delete renameDrafts.value[oldName]; return; } if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || editorVariables.value[name]) { Notify.create({type:'warning',message:'Use a unique variable name containing letters, numbers, and underscores.'}); delete renameDrafts.value[oldName]; return; } const variable=editorVariables.value[oldName]; if (!variable) return; if (variable.scope==='query') { if (props.activeTab?.variables) { delete props.activeTab.variables[oldName]; props.activeTab.variables[name]=variable; } } else { deleteScopedVariable(oldName,variable.scope ?? 'global'); putScopedVariable(name,variable); } delete renameDrafts.value[oldName]; }
+function saveVariableManager() { for (const [name,variable] of Object.entries(editorVariables.value)) { variable.set = variable.type === 'Null' || variable.value !== ''; if (variable.scope==='session'||variable.scope==='global') putScopedVariable(name,variable); else { deleteScopedVariable(name,'session'); deleteScopedVariable(name,'global'); } } variableManager.value=false; }
 
 const sqlEditorRef =
     ref<InstanceType<typeof SqlEditor> | null>(null);
@@ -161,7 +217,7 @@ defineExpose({ focusLine: (line: number) => sqlEditorRef.value?.focusLine(line) 
 
 const props = defineProps<{
     activeTab: QueryTab | null;
-    onExecute: (id: string, sql: string) => void;
+    onExecute: (id: string, sql: string, parameters?: Record<string,{name:string;type:string;value:any}>) => void;
 }>();
 
 const emit = defineEmits<{
@@ -195,15 +251,48 @@ function executeActiveTab(sql: string) {
         return;
     }
 
-    props.onExecute(
-        props.activeTab.id,
-        sql,
-    );
+    executeWithParameters(sql, false);
 }
+
+function executeWithParameters(sql: string, forceScript: boolean) {
+    if (!props.activeTab) return;
+    forceScriptMode = forceScript;
+    const names = findSQLParameters(sql, dbDriver.value);
+    const vars = props.activeTab.variables ?? (props.activeTab.variables = {});
+    parameterNames.value = names;
+    pendingSQL = sql;
+    for (const name of names) {
+        const local = vars[name];
+        const saved = local?.scope === 'query' ? local : getScopedVariable(name) ?? local;
+        parameterValues.value[name] = { type: saved?.type ?? 'String', value: saved?.value ?? '', scope: saved?.scope ?? 'query', assigned: saved?.set ?? (!!saved && saved.value !== '') };
+    }
+    if (names.some(name => !parameterValues.value[name].assigned)) { parameterDialog.value = true; return; }
+    runParameterized(sql, names, forceScript);
+}
+
+function runParameterized(sql: string, names: string[], forceScript = false) {
+    if (!props.activeTab) return;
+    const vars = props.activeTab.variables ?? (props.activeTab.variables = {});
+    const parameters: Record<string,{name:string;type:string;value:any}> = {};
+    for (const name of names) {
+        const value = parameterValues.value[name];
+        vars[name] = { type: value.type, value: value.value, scope: value.scope, set: true };
+        if (value.scope !== 'query') putScopedVariable(name, vars[name]);
+        if (value.type === 'Boolean' && !['true','false'].includes(value.value.toLowerCase())) { Notify.create({type:'negative', message:`:${name} must be true or false`}); return; }
+        if (value.type === 'Integer' && !/^-?\d+$/.test(value.value) || value.type === 'Decimal' && !/^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.value)) { Notify.create({type:'negative', message:`:${name} is not a valid ${value.type.toLowerCase()}`}); return; }
+        parameters[name] = { name, type: value.type, value: value.value };
+    }
+    if (forceScript) void queryTabsStore.execute(props.activeTab.id, sql, false, true, parameters);
+    else props.onExecute(props.activeTab.id, sql, parameters);
+}
+
+function submitParameters() { parameterDialog.value = false; runParameterized(pendingSQL, parameterNames.value, forceScriptMode); }
+
+let forceScriptMode = false;
 
 function executeScript() {
     if (!props.activeTab || isNoSQL(dbDriver.value)) return;
-    void queryTabsStore.executeScript(props.activeTab.id);
+    executeWithParameters(props.activeTab.sql, true);
 }
 </script>
 
@@ -218,4 +307,17 @@ function executeScript() {
 .query-action :deep(.q-icon) { font-size: 16px; }
 .query-action :deep(.q-icon.on-left) { margin-right: 4px; }
 .script-info { max-height: 140px; overflow: auto; overflow-wrap: anywhere; }
+.parameter-card { width: min(900px, 96vw); max-width: 96vw; background: var(--surface-panel); color: var(--text-primary); }
+.parameter-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(120px, .8fr) minmax(150px, 1.2fr); align-items: center; gap: 10px; }
+.variable-manager-row { grid-template-columns: 125px 115px minmax(160px, 1fr) 125px 36px; gap: 8px; }
+.variable-manager-row > * { min-width: 0; align-self: center; }
+.variable-manager-row > .q-field { width: 100%; }
+.variable-manager-row > .variable-scope-select { width: 100%; justify-self: stretch; }
+.variable-manager-row > .q-btn { width: 32px; height: 32px; justify-self: center; }
+.variable-manager-row :deep(.q-field) { min-height: 0; padding-bottom: 0; }
+.variable-manager-row :deep(.q-field__control), .variable-manager-row :deep(.q-field__marginal) { box-sizing: border-box; min-height: 36px; height: 36px; }
+.variable-manager-row :deep(.q-field__native), .variable-manager-row :deep(.q-field__input) { min-width: 0; }
+.parameter-input-row { grid-template-columns: minmax(110px, 1fr) minmax(120px, .8fr) minmax(180px, 1.7fr) minmax(115px, .8fr); gap: 8px; }
+.parameter-name { overflow-wrap: anywhere; }
+.parameter-null { color: var(--text-muted); font-size: var(--ui-font-size); padding: 0 10px; }
 </style>

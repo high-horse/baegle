@@ -45,6 +45,20 @@ func TestResultWhereCountMatchesPage(t *testing.T) {
 	}
 }
 
+func TestQueryParametersBindValuesAndRejectMissing(t *testing.T) {
+	service, _, _ := editService(t)
+	malicious := "x' OR 1=1 --"
+	input := entities.QueryInput{Query: "SELECT :value AS value, :value AS repeated", PageSize: 10, Parameters: map[string]entities.SQLParameter{"value": {Name: "value", Type: "String", Value: malicious}}}
+	result, err := service.ExecuteQuery(context.Background(), input)
+	if err != nil || len(result.Rows) != 1 || result.Rows[0][0] != malicious || result.Rows[0][1] != malicious {
+		t.Fatalf("bound query result=%+v err=%v", result, err)
+	}
+	_, err = service.ExecuteQuery(context.Background(), entities.QueryInput{Query: "SELECT :missing", PageSize: 10})
+	if err == nil || !strings.Contains(err.Error(), "missing SQL parameter :missing") {
+		t.Fatalf("expected missing parameter error, got %v", err)
+	}
+}
+
 func TestConsoleQueryCancellationAndExclusiveExecution(t *testing.T) {
 	service, _, conn := editService(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

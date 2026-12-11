@@ -33,6 +33,7 @@ const initialTab: QueryTab = {
 
 export const useQueryTabsStore = defineStore("queryTabs", () => {
   const tabs = ref<QueryTab[]>([{ ...initialTab, id: crypto.randomUUID() }]);
+  const recentlyClosedTabs = ref<Array<Pick<QueryTab, 'id'|'title'|'type'|'sql'|'variables'|'connectionId'|'tableRef'|'createdAt'|'importedScript'>>>([]);
   const runningQueries = new Map<string, { requestID: string; stopping: boolean }>();
   const rowCounts = new Map<string, { requestID: string; cancelled: boolean; stopping: boolean }>();
   const pendingSaves = new Map<string, Promise<boolean>>();
@@ -46,6 +47,9 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
   const persistedSnapshots = new Map<string, SavedConsole>();
   const snapshotCache = new WeakMap<QueryTab, SavedConsole>();
   const serializedSnapshots = new WeakMap<SavedConsole, string>();
+  const copyVariables = (variables: QueryTab['variables']) => variables
+    ? Object.fromEntries(Object.entries(variables).map(([name, value]) => [name, { ...value }]))
+    : undefined;
 
   const activeTabId = ref<string | null>(tabs.value[0].id);
 
@@ -146,6 +150,16 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
     }
     const index = tabs.value.findIndex(tab => tab.id === id);
     if (index === -1) return true;
+    const closed = tabs.value[index];
+    const snapshot = {
+      id: closed.id, title: closed.title, type: closed.type, sql: closed.sql,
+      variables: copyVariables(closed.variables),
+      connectionId: closed.connectionId,
+      tableRef: closed.tableRef ? { ...closed.tableRef } : undefined,
+      createdAt: closed.createdAt,
+      importedScript: closed.importedScript,
+    };
+    recentlyClosedTabs.value = [...recentlyClosedTabs.value.filter(item => item.id !== id), snapshot].slice(-10);
     edits.clear(id);
     persistedSnapshots.delete(id);
 
@@ -186,13 +200,35 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
     } finally { closingTabs.value = false; }
   }
 
+  function reopenClosedTab(): QueryTab | null {
+    const snapshot = recentlyClosedTabs.value.pop();
+    if (!snapshot) return null;
+    const existing = tabs.value.find(tab => tab.id === snapshot.id);
+    if (existing) { activeTabId.value = existing.id; return existing; }
+    const tab: QueryTab = {
+      ...snapshot,
+      type: snapshot.type,
+      sql: snapshot.sql,
+      result: null,
+      loading: false,
+      error: null,
+      dirty: snapshot.type === 'query' && snapshot.sql.length > 0,
+      variables: copyVariables(snapshot.variables),
+      needsTableRestore: snapshot.type === 'result' && !!snapshot.tableRef,
+    };
+    tabs.value.push(tab);
+    activeTabId.value = tab.id;
+    return tab;
+  }
+
   const recoveryKey = (connectionId: string) => `baegle.workspace.${connectionId}`;
-  function parseTabState(value?: string): { active?: boolean; table?: QueryTab["tableRef"] } {
+  function parseTabState(value?: string): { active?: boolean; table?: QueryTab["tableRef"]; variables?: QueryTab['variables'] } {
     try {
       const state = JSON.parse(value || "{}");
       const table = state.table;
       return { active: state.active === true, table: state.type === "result" && table
-        && typeof table.name === "string" && typeof table.schema === "string" && typeof table.database === "string" ? table : undefined };
+        && typeof table.name === "string" && typeof table.schema === "string" && typeof table.database === "string" ? table : undefined,
+        variables: state.variables && typeof state.variables === 'object' ? state.variables : undefined };
     } catch { return {}; }
   }
   function sameSnapshot(a: SavedConsole | undefined, b: SavedConsole) {
@@ -200,9 +236,10 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
       && a.position === b.position && a.createdAt === b.createdAt && a.tabState === b.tabState;
   }
   function tabSnapshot(tab: QueryTab, position: number): SavedConsole {
+    const queryVariables = Object.fromEntries(Object.entries(tab.variables ?? {}).filter(([, variable]) => !variable.scope || variable.scope === 'query'));
     const snapshot = { connectionId: Number(tab.connectionId ?? useConnectionStore().activeConnection?.id),
       id: tab.id, title: tab.title, sql: tab.sql, position, createdAt: tab.createdAt,
-      tabState: JSON.stringify({ type: tab.type, table: tab.tableRef, active: activeTabId.value === tab.id }) };
+      tabState: JSON.stringify({ type: tab.type, table: tab.tableRef, variables: queryVariables, active: activeTabId.value === tab.id }) };
     const cached = snapshotCache.get(tab);
     if (sameSnapshot(cached, snapshot)) return cached!;
     snapshotCache.set(tab, snapshot);
@@ -326,7 +363,7 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
         const state = parseTabState(console.tabState);
         return {
           id: console.id, title: console.title, type: state.table ? "result" : "query", sql: console.sql, savedSql: console.sql,
-          tableRef: state.table, needsTableRestore: !!state.table,
+          tableRef: state.table, needsTableRestore: !!state.table, variables: state.variables,
           connectionId, createdAt: console.createdAt, result: null, loading: false, error: null, dirty: false,
         };
       });
@@ -411,10 +448,11 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
     });
   }
 
-  async function execute(id: string, sql: string, afterSave = false, script = false) {
+  async function execute(id: string, sql: string, afterSave = false, script = false, parameters?: Record<string, {name:string;type:string;value:any}>) {
     if (!afterSave && (useTableEditsStore().hasPending(id) || useTableEditsStore().isSaving(id))) return;
     const tab = tabs.value.find(tab => tab.id === id);
     if (!tab || tab.loading || runningQueries.has(id) || !sql.trim()) return;
+    parameters ??= Object.fromEntries(Object.entries(tab.variables ?? {}).map(([name, value]) => [name, { name, type: value.type, value: value.value }]));
     script ||= !afterSave && hasMultipleSQLStatements(sql, useConnectionStore().activeConnection?.driver);
     void cancelRowCount(id);
     tab.countError = undefined;
@@ -466,7 +504,7 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
         };
         progressTimer = setInterval(() => { void pollProgress(); }, 250);
         const response = await DbService.ExecuteConsoleScript(id, operation.requestID,
-          tab.connectionId ?? String(useConnectionStore().activeConnection?.id ?? ''), sql);
+          tab.connectionId ?? String(useConnectionStore().activeConnection?.id ?? ''), sql, parameters);
         if (!response) throw new Error('Script returned no response');
         if (!tabs.value.includes(tab)) return;
         tab.scriptResult = {
@@ -485,7 +523,7 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
       }
       const response = await DbService.ExecuteConsoleQuery(id, operation.requestID, { query: sql, cursor: previousCursor,
         type: afterSave && tab.result?.CanNavigate ? QueryExecutionType.QueryExecutionNavigate : QueryExecutionType.QueryExecutionExecute,
-        pageSize, page: refreshPage, sortColumn: refreshSortColumn, sortDirection: refreshSortDirection ?? "",
+        pageSize, page: refreshPage, sortColumn: refreshSortColumn, sortDirection: refreshSortDirection ?? "", parameters,
         where: tab.resultWhere, orderBy: tab.resultOrderSQL,
       });
       if (!response) throw new Error("Query returned no response");
@@ -516,11 +554,6 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
     }
   }
 
-  function executeScript(id: string) {
-    const tab = tabs.value.find(tab => tab.id === id);
-    if (tab?.type === 'query') return execute(id, tab.sql, false, true);
-  }
-
   function openSQLScript(name: string, sql: string, connectionId: string) {
     const created = createTab(connectionId);
     const tab = tabs.value.find(tab => tab.id === created.id)!;
@@ -528,6 +561,13 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
     tab.importedScript = true;
     updateSql(tab.id, sql);
     return tab;
+  }
+
+  function executeScript(id: string) {
+    const tab = tabs.value.find(tab => tab.id === id);
+    if (tab?.type !== 'query') return;
+    const parameters = Object.fromEntries(Object.entries(tab.variables ?? {}).map(([name, value]) => [name, { name, type: value.type, value: value.value }]));
+    return execute(id, tab.sql, false, true, parameters);
   }
 
   async function cancelQuery(id: string) {
@@ -564,7 +604,8 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
     tab.countError = undefined;
     try {
       const response = await DbService.ExecuteConsoleQuery(`${id}:count`, operation.requestID, {
-        query, where: tab.resultWhere, cursor: "", type: QueryExecutionType.QueryExecutionCount, pageSize: 0, page: 0, sortColumn: 0, sortDirection: "",
+        query, parameters: Object.fromEntries(Object.entries(tab.variables ?? {}).map(([name, value]) => [name, { name, type: value.type, value: value.value }])),
+        where: tab.resultWhere, cursor: "", type: QueryExecutionType.QueryExecutionCount, pageSize: 0, page: 0, sortColumn: 0, sortDirection: "",
       });
       if (operation.cancelled || !tabs.value.includes(tab) || tab.executedSql !== query) return false;
       if (response?.totalRows == null) throw new Error("No row count returned");
@@ -744,7 +785,8 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
   // here made each keystroke re-encode all open documents before scheduling.
   watch(() => [activeTabId.value, useConnectionStore().activeConnection?.id,
     ...tabs.value.map(tab => [tab.id, tab.title, tab.sql, tab.type, tab.connectionId, tab.createdAt, tab.closing,
-      tab.tableRef?.name, tab.tableRef?.schema, tab.tableRef?.database])], scheduleAutosave, { flush: "sync" });
+      tab.tableRef?.name, tab.tableRef?.schema, tab.tableRef?.database,
+      ...Object.entries(tab.variables ?? {}).flatMap(([name, variable]) => [name, variable.type, variable.value, variable.scope, variable.set])])], scheduleAutosave, { flush: "sync" });
 
   return {
     tabs,
@@ -757,6 +799,8 @@ export const useQueryTabsStore = defineStore("queryTabs", () => {
     moveTab,
     closeTab,
     closeTabs,
+    recentlyClosedTabs,
+    reopenClosedTab,
     closingTabs,
     saveConsole,
     flushAutosave,

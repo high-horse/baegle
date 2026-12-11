@@ -1,0 +1,186 @@
+// Package sqlparams tokenizes Baegle's portable :name parameter syntax while
+// leaving quoted SQL, comments and PostgreSQL casts untouched.
+package sqlparams
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Parameter struct {
+	Name  string `json:"name"`
+	Type  string `json:"type,omitempty"`
+	Value any    `json:"value"`
+}
+
+func Parse(sql, dialect string, values map[string]Parameter) (string, []any, []string, error) {
+	var out strings.Builder
+	args := []any{}
+	names := []string{}
+	seen := map[string]bool{}
+	for i := 0; i < len(sql); {
+		c := sql[i]
+		lineComment := strings.HasPrefix(sql[i:], "--") && (dialect != "mysql" || i+2 == len(sql) || sql[i+2] <= ' ')
+		if lineComment || dialect == "mysql" && c == '#' {
+			for i < len(sql) && sql[i] != '\n' {
+				out.WriteByte(sql[i])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(sql[i:], "/*") {
+			depth := 1
+			out.WriteString("/*")
+			i += 2
+			for i < len(sql) && depth > 0 {
+				if strings.HasPrefix(sql[i:], "/*") {
+					depth++
+					out.WriteString("/*")
+					i += 2
+				} else if strings.HasPrefix(sql[i:], "*/") {
+					depth--
+					out.WriteString("*/")
+					i += 2
+				} else {
+					out.WriteByte(sql[i])
+					i++
+				}
+			}
+			continue
+		}
+		if (c == 'q' || c == 'Q') && dialect == "oracle" && i+2 < len(sql) && sql[i+1] == '\'' {
+			end := sql[i+2]
+			switch end {
+			case '[':
+				end = ']'
+			case '{':
+				end = '}'
+			case '(':
+				end = ')'
+			case '<':
+				end = '>'
+			}
+			if close := strings.Index(sql[i+3:], string([]byte{end, '\''})); close >= 0 {
+				next := i + 3 + close + 2
+				out.WriteString(sql[i:next])
+				i = next
+				continue
+			}
+		}
+		if c == '\'' || c == '"' || c == '`' || c == '[' && (dialect == "sqlite" || dialect == "sqlserver") {
+			end := c
+			if c == '[' {
+				end = ']'
+			}
+			out.WriteByte(c)
+			escaped := dialect == "mysql" || (dialect == "pgx" || dialect == "postgres") && c == '\'' && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !isPart(sql[i-2]))
+			i++
+			for i < len(sql) {
+				if sql[i] == '\\' && escaped && i+1 < len(sql) {
+					out.WriteByte(sql[i])
+					out.WriteByte(sql[i+1])
+					i += 2
+					continue
+				}
+				out.WriteByte(sql[i])
+				if sql[i] == end {
+					i++
+					if i < len(sql) && sql[i] == end {
+						out.WriteByte(sql[i])
+						i++
+						continue
+					}
+					break
+				}
+				if sql[i] == '\\' && dialect == "mysql" && i+1 < len(sql) {
+					i++
+					out.WriteByte(sql[i])
+				}
+				i++
+			}
+			continue
+		}
+		if c == '$' && (dialect == "pgx" || dialect == "postgres") {
+			j := i + 1
+			for j < len(sql) && ((sql[j] >= 'a' && sql[j] <= 'z') || (sql[j] >= 'A' && sql[j] <= 'Z') || (sql[j] >= '0' && sql[j] <= '9') || sql[j] == '_') {
+				j++
+			}
+			if j < len(sql) && sql[j] == '$' {
+				tag := sql[i : j+1]
+				end := strings.Index(sql[j+1:], tag)
+				if end >= 0 {
+					end += j + 1 + len(tag)
+					out.WriteString(sql[i:end])
+					i = end
+					continue
+				}
+			}
+		}
+		if c == ':' && (i == 0 || sql[i-1] != ':') && i+1 < len(sql) && isStart(sql[i+1]) {
+			j := i + 2
+			for j < len(sql) && isPart(sql[j]) {
+				j++
+			}
+			name := sql[i+1 : j]
+			p, ok := values[name]
+			if !ok {
+				return "", nil, nil, fmt.Errorf("missing SQL parameter :%s", name)
+			}
+			v, err := convert(p)
+			if err != nil {
+				return "", nil, nil, fmt.Errorf("parameter :%s: %w", name, err)
+			}
+			args = append(args, v)
+			names = append(names, name)
+			seen[name] = true
+			switch dialect {
+			case "pgx", "postgres":
+				fmt.Fprintf(&out, "$%d", len(args))
+			case "sqlserver":
+				fmt.Fprintf(&out, "@p%d", len(args))
+			case "oracle":
+				fmt.Fprintf(&out, ":%d", len(args))
+			default:
+				out.WriteByte('?')
+			}
+			i = j
+			continue
+		}
+		out.WriteByte(c)
+		i++
+	}
+	_ = seen
+	return out.String(), args, names, nil
+}
+func isStart(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+func isPart(c byte) bool  { return isStart(c) || c >= '0' && c <= '9' }
+func convert(p Parameter) (any, error) {
+	if p.Type == "" {
+		return p.Value, nil
+	}
+	if p.Type == "Null" {
+		return nil, nil
+	}
+	s := fmt.Sprint(p.Value)
+	switch p.Type {
+	case "String":
+		return s, nil
+	case "Integer":
+		return strconv.ParseInt(s, 10, 64)
+	case "Decimal":
+		return strconv.ParseFloat(s, 64)
+	case "Boolean":
+		return strconv.ParseBool(s)
+	case "Date":
+		return time.Parse("2006-01-02", s)
+	case "DateTime":
+		if parsed, err := time.Parse(time.RFC3339, s); err == nil {
+			return parsed, nil
+		}
+		return time.ParseInLocation("2006-01-02T15:04", s, time.Local)
+	default:
+		return nil, fmt.Errorf("unsupported type %q", p.Type)
+	}
+}

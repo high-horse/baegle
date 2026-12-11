@@ -74,8 +74,8 @@ export function ExecuteConsoleQuery(consoleID: string, requestID: string, input:
  * ExecuteConsoleScript runs the edited text on one session. Explicit transaction
  * statements in the script control commits; autocommitted statements remain on error.
  */
-export function ExecuteConsoleScript(consoleID: string, requestID: string, connectionID: string, text: string): $CancellablePromise<$models.ScriptResult | null> {
-    return $Call.ByID(471629218, consoleID, requestID, connectionID, text);
+export function ExecuteConsoleScript(consoleID: string, requestID: string, connectionID: string, text: string, supplied: { [_ in string]?: entities$0.SQLParameter } | null): $CancellablePromise<$models.ScriptResult | null> {
+    return $Call.ByID(471629218, consoleID, requestID, connectionID, text, supplied);
 }
 
 export function ExecuteQuery(queryInput: entities$0.QueryInput): $CancellablePromise<entities$0.QueryResult | null> {

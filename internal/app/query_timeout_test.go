@@ -45,7 +45,7 @@ func TestSavedQueryTimeoutCancelsAndAllowsNextQuery(t *testing.T) {
 		t.Fatal("query stayed locked after timeout", err)
 	}
 	script, err := service.ExecuteConsoleScript(outer, "timeout-console", "script", "test",
-		"CREATE TABLE timeout_test (value INTEGER); INSERT INTO timeout_test WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n) SELECT SUM(x) FROM n;")
+		"CREATE TABLE timeout_test (value INTEGER); INSERT INTO timeout_test WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n) SELECT SUM(x) FROM n;", nil)
 	if err != nil || script == nil || !script.Cancelled || script.Completed != 1 || !strings.Contains(script.Error, "timed out after 1 seconds") {
 		t.Fatalf("script timeout did not preserve completion/error details: %+v %v", script, err)
 	}

@@ -76,6 +76,7 @@ export enum QueryExecutionType {
 
 export interface QueryInput {
     "query": string;
+    "parameters"?: { [_ in string]?: SQLParameter } | null;
     "cursor": string;
     "type": QueryExecutionType;
     "pageSize": number;
@@ -106,6 +107,12 @@ export interface RowChange {
     "operation": string;
     "keys": { [_ in string]?: json$0.RawMessage } | null;
     "values": { [_ in string]?: json$0.RawMessage } | null;
+}
+
+export interface SQLParameter {
+    "name": string;
+    "type"?: string;
+    "value": any;
 }
 
 export interface SSHConfig {
